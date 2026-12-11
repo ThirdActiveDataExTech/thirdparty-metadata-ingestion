@@ -18,7 +18,7 @@ import json
 import logging
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from src.common import config
 from src.packaging import manifest as M
@@ -54,12 +54,15 @@ def build_package(dataset_id: str, source_dir: Path, out_path: Path,
                   ed25519_key: Optional[signing.Ed25519PrivateKey] = None,
                   context: Optional[Dict[str, Any]] = None,
                   with_recovery: bool = True,
-                  expected_rows: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+                  expected_rows: Optional[Dict[str, int]] = None,
+                  history_fn: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None) -> Dict[str, Any]:
     """`source_dir`의 파일들을 서명된 zip 패키지로 묶는다. 반환: manifest.
 
     key: HMAC 공유키(없으면 환경변수 PACKAGE_SIGNING_KEY) / ed25519_key: Ed25519 비밀키(없으면
     환경변수 PACKAGE_SIGNING_ED25519_KEY). 둘 다 없으면 만들지 않는다.
     context: `lineage`·`reference` 절 / expected_rows: {상대경로: 기대 행 수} — 점검에 쓴다
+    history_fn: manifest 초안을 받아 `history` 절을 돌려주는 함수(`history.py`). None을 돌려주면 1.1로
+    만든다. 서명 전에 부른다 — history도 서명 범위 안에 있어야 한다
     """
     source_dir = Path(source_dir)
     if not source_dir.is_dir():
@@ -94,6 +97,11 @@ def build_package(dataset_id: str, source_dir: Path, out_path: Path,
         extra["signer"]["ed25519_fingerprint"] = signing.fingerprint(ed_key.public_key())
 
     man = M.build(dataset_id, files, source=source, features=features, version=version, extra=extra)
+    if history_fn is not None:
+        hist = history_fn(man)
+        if hist:
+            man["history"] = hist
+            man["manifest_version"] = M.HISTORY_MANIFEST_VERSION
     M.validate(man)
     body = M.canonical_bytes(man)               # ← manifest를 확정한 뒤에 서명한다
 

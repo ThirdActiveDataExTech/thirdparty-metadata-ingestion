@@ -162,10 +162,12 @@ VERIFY_MAX_BYTES = 200 * 1024 * 1024
 
 @app.post("/v1/packaging/verify", tags=["패키지"])
 async def packaging_verify(file: UploadFile = File(..., description="받은 신뢰 패키지(zip)"),
+                           previous: Optional[UploadFile] = File(None, description="예전에 받은 같은 데이터셋 패키지(선택)"),
                            user: User = Depends(current_user)):
     """받은 신뢰 패키지를 이 포털의 **공식 공개키**로 검증합니다(로그인 필요).
 
-    서명(출처), 파일 체크섬(무결성), 손상 블록 복원 가능 여부, 만든 쪽의 점검 결과를 알려 줍니다.
+    서명(출처), 파일 체크섬(무결성), 손상 블록 복원 가능 여부, 만든 쪽의 점검 결과와 데이터 버전
+    이력을 알려 줍니다. `previous`를 함께 주면 그 패키지와 버전 사슬로 이어지는지도 확인합니다.
     파일은 검증 뒤 바로 지웁니다. 암호화 패키지(*.zip.enc)는 먼저 복호화해야 합니다.
     """
     import tempfile
@@ -179,15 +181,22 @@ async def packaging_verify(file: UploadFile = File(..., description="받은 신�
         key = None
     pub = signing.public_pem(key.public_key()) if key else None
     with tempfile.TemporaryDirectory(prefix="verify-") as tmp:
-        path = Path(tmp) / "package.zip"
         size = 0
-        with open(path, "wb") as fh:
-            while chunk := await file.read(1024 * 1024):
-                size += len(chunk)
-                if size > VERIFY_MAX_BYTES:
-                    raise HTTPException(413, f"{VERIFY_MAX_BYTES // 1024 // 1024}MB까지 검증할 수 있습니다")
-                fh.write(chunk)
-        r = V.verify_package(path, pubkey_pem=pub)
+
+        async def _save(up: UploadFile, name: str) -> Path:
+            nonlocal size
+            dest = Path(tmp) / name
+            with open(dest, "wb") as fh:
+                while chunk := await up.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > VERIFY_MAX_BYTES:
+                        raise HTTPException(413, f"{VERIFY_MAX_BYTES // 1024 // 1024}MB까지 검증할 수 있습니다")
+                    fh.write(chunk)
+            return dest
+
+        path = await _save(file, "package.zip")
+        prev_path = await _save(previous, "previous.zip") if previous is not None and previous.filename else None
+        r = V.verify_package(path, pubkey_pem=pub, previous=prev_path)
     m = r.manifest or {}
     q = m.get("quality") or {}
     return {
@@ -202,7 +211,19 @@ async def packaging_verify(file: UploadFile = File(..., description="받은 신�
         "quality": {"passed": q.get("passed"), "failed": q.get("failed"),
                     "tables": quality.column_summary(q)} if q else None,
         "collection_runs": len(((m.get("lineage") or {}).get("collection_runs")) or []),
+        "history": _history_view(m.get("history")),
+        "history_link": r.history_link,
     }
+
+
+def _history_view(h: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """검증 화면용 history 절 — 지난 버전 목록은 개수와 최근 5개만."""
+    if not h:
+        return None
+    versions = h.get("versions") or []
+    return {"data_version": h.get("data_version"), "issued_at": h.get("issued_at"),
+            "content_sha256": h.get("content_sha256"), "previous": h.get("previous"),
+            "changes": h.get("changes"), "version_count": len(versions) + 1, "recent_versions": versions[-5:]}
 
 
 @app.get("/healthz", tags=["운영"])

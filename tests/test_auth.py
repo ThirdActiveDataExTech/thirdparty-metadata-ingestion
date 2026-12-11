@@ -150,6 +150,9 @@ PUBLIC_CONSOLE = {
     ("GET", "/v1/console/datasets/{dataset_id:path}/status"),
     ("GET", "/v1/console/datasets/{dataset_id:path}/trend"),
     ("GET", "/v1/console/datasets/{dataset_id:path}/package"),
+    # 패키지 데이터 버전 이력·비교(2026-12-11) — 패키지와 같이 공개 범위로 거른다(manifest만, 값 없음)
+    ("GET", "/v1/console/datasets/{dataset_id:path}/package/versions"),
+    ("GET", "/v1/console/datasets/{dataset_id:path}/package/compare"),
     # 외부 반출(결정 7) — 공개 범위로 거른 뒤, 전체 공개 + 재배포 허용일 때만 내보낸다
     ("GET", "/v1/console/datasets/{dataset_id:path}/export/hf"),
     ("GET", "/v1/console/datasets/{dataset_id:path}/export/hf/check"),

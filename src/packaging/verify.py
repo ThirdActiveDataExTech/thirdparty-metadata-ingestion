@@ -42,6 +42,7 @@ class VerifyResult:
         self.signer_fingerprint: Optional[str] = None
         self.repairable: List[str] = []          # 손상됐지만 복원 정보로 되살릴 수 있는 파일
         self.unrepairable: List[str] = []
+        self.history_link: Optional[Dict[str, Any]] = None   # 이전 패키지를 줬을 때 history.verify_link 결과
 
     @property
     def ok(self) -> bool:
@@ -101,11 +102,27 @@ def _check_signatures(r: VerifyResult, z: zipfile.ZipFile, names: set, man: Dict
 
 
 def verify_package(path: Path, key: Optional[str] = None,
-                   pubkey_pem: Optional[bytes] = None) -> VerifyResult:
+                   pubkey_pem: Optional[bytes] = None,
+                   previous: Optional[Path] = None) -> VerifyResult:
     """zip 패키지를 검증한다. 어디가 틀렸는지 `problems`에 남긴다.
 
     key: HMAC 공유키(없으면 환경변수) / pubkey_pem: 공식 경로에서 받은 Ed25519 공개키(PEM)
+    previous: 예전에 받은 같은 데이터셋 패키지 — 주면 그것도 검증하고 history 사슬로 이어지는지 본다
     """
+    r = _verify_one(path, key, pubkey_pem)
+    if previous is not None and r.ok:
+        from src.packaging import history
+        p = _verify_one(Path(previous), key, pubkey_pem)
+        if not p.ok:
+            r.problems.append("이전 패키지가 검증을 통과하지 못했다: " + "; ".join(p.problems[:3]))
+        else:
+            r.history_link = history.verify_link(r.manifest, p.manifest)
+            if r.history_link["linked"] is False:
+                r.problems.append(r.history_link["note"])
+    return r
+
+
+def _verify_one(path: Path, key: Optional[str], pubkey_pem: Optional[bytes]) -> VerifyResult:
     r = VerifyResult()
     path = Path(path)
     if not path.is_file():

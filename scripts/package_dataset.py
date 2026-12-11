@@ -14,7 +14,7 @@
     export PACKAGE_SIGNING_ED25519_KEY="$(cat <디렉터리>/package_signing_ed25519.pem)"
 
     PYTHONPATH=. python scripts/package_dataset.py build <dataset_id> --from <디렉터리> [--encrypt]
-    PYTHONPATH=. python scripts/package_dataset.py verify <패키지.zip> [--pubkey 공개키.pem]
+    PYTHONPATH=. python scripts/package_dataset.py verify <패키지.zip> [--pubkey 공개키.pem] [--previous 이전.zip]
     PYTHONPATH=. python scripts/package_dataset.py repair <손상된.zip> --out <복원.zip>
     PYTHONPATH=. python scripts/package_dataset.py decrypt <패키지.zip.enc> --out <패키지.zip>
     PYTHONPATH=. python scripts/package_dataset.py diff <이전.zip> <새.zip> [--pubkey]   # 버전 사이 변경 사항
@@ -157,7 +157,8 @@ def cmd_build(args) -> int:
 
 def cmd_verify(args) -> int:
     pub = Path(args.pubkey).read_bytes() if args.pubkey else None
-    r = V.verify_package(Path(args.package), pubkey_pem=pub)
+    r = V.verify_package(Path(args.package), pubkey_pem=pub,
+                         previous=Path(args.previous) if args.previous else None)
     print(f"\n패키지: {args.package}")
     if r.manifest:
         m = r.manifest
@@ -169,6 +170,22 @@ def cmd_verify(args) -> int:
         q = m.get("quality")
         if q:
             print(f"  점검    : 통과 {q['passed']} · 실패 {q['failed']} (만든 쪽 기록)")
+        h = m.get("history")
+        if h:
+            prev = h.get("previous")
+            print(f"  데이터 버전: {h['data_version']} (처음 발급 {h.get('issued_at')})"
+                  + (f" · 직전 버전 {prev['data_version']}" if prev else " · 첫 버전"))
+            ch = h.get("changes")
+            if ch:
+                for t in ch.get("tables") or []:
+                    print(f"    {t['path']}: 행 {t['rows_before']} → {t['rows_after']}"
+                          + (f" · 열 추가 {t['columns_added']}" if t["columns_added"] else "")
+                          + (f" · 열 삭제 {t['columns_removed']}" if t["columns_removed"] else ""))
+                print(f"    새 수집 실행 {ch.get('new_collection_runs', 0)}건"
+                      + (f" · 레퍼런스 변경 {ch['reference_changed']}" if ch.get("reference_changed") else ""))
+    if r.history_link:
+        mark = {True: "✅", False: "❌", None: "–"}[r.history_link["linked"]]
+        print(f"  이전 패키지: {mark} {r.history_link['note']}")
     for alg, st in r.signatures.items():
         mark = {"ok": "✅ 유효", "fail": "❌ 불일치", "unchecked": "– 공유키 없음(확인 안 함)"}[st]
         print(f"  서명 {alg:<11}: {mark}")
@@ -272,6 +289,7 @@ def main() -> int:
     v = sub.add_parser("verify", help="패키지 검증 (DB 불필요)")
     v.add_argument("package")
     v.add_argument("--pubkey", help="공식 경로에서 받은 Ed25519 공개키(PEM) — 주면 출처까지 확인")
+    v.add_argument("--previous", help="예전에 받은 같은 데이터셋 패키지 — 데이터 버전 사슬로 이어지는지 확인")
     v.set_defaults(func=cmd_verify)
 
     rp = sub.add_parser("repair", help="손상된 데이터 파일을 복원 정보로 되살린다")

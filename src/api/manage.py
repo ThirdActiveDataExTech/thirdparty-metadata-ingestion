@@ -564,16 +564,32 @@ def _item_table(cur, dataset_id: str) -> Optional[str]:
     return table if table and re.match(r"^[a-z][a-z0-9_]*$", table) else None
 
 
+def _primary_key(cur, table: str) -> List[str]:
+    """테이블 기본 키 컬럼(순서대로). 없으면 빈 목록."""
+    cur.execute("SELECT a.attname FROM pg_index i "
+                "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+                "WHERE i.indrelid = %s::regclass AND i.indisprimary "
+                "ORDER BY array_position(i.indkey::int2[], a.attnum)", (table,))
+    return [r[0] for r in cur.fetchall()]
+
+
 def _write_items_csv(cur, table: str, dataset_id: str, fh) -> int:
-    """아이템 행을 CSV로 쓴다(엑셀이 한글을 깨지 않게 utf-8-sig). 쓴 행 수."""
-    cur.execute(f"SELECT * FROM {table} WHERE dataset_id=%s", (dataset_id,))
+    """아이템 행을 CSV로 쓴다(엑셀이 한글을 깨지 않게 utf-8-sig). 쓴 행 수.
+
+    **행 순서를 고정한다**(기본 키 순, 없으면 모든 값 순). 같은 데이터면 같은 파일이 나와야
+    패키지 데이터 버전(내용 해시, src/packaging/history.py)이 내려받을 때마다 바뀌지 않는다.
+    """
+    pk = [c for c in _primary_key(cur, table) if re.match(r"^[a-z_][a-z0-9_]*$", c)]
+    order = f" ORDER BY {', '.join(pk)}" if pk else ""
+    cur.execute(f"SELECT * FROM {table} WHERE dataset_id=%s{order}", (dataset_id,))
     w = csv.writer(fh)
     w.writerow([c[0] for c in cur.description])
-    n = 0
-    for r in cur.fetchall():
-        w.writerow(["" if v is None else v for v in r])
-        n += 1
-    return n
+    rows = [["" if v is None else v for v in r] for r in cur.fetchall()]
+    if not pk:
+        rows.sort(key=lambda r: [str(v) for v in r])
+    for r in rows:
+        w.writerow(r)
+    return len(rows)
 
 
 def _write_dataset_files(cur, dataset_id: str, dest: Path) -> bool:
@@ -615,12 +631,70 @@ def package(dataset_id: str, background: BackgroundTasks, user: Optional[User] =
         expected.pop("items.csv", None)
     safe = re.sub(r"[^\w.-]", "_", dataset_id)
     out = work / (safe + ".zip")
-    builder.build_package(dataset_id, src, out, source=source, features=features, key=key,
-                          ed25519_key=ed_key, context=ctx, expected_rows=expected)
+    from src.packaging import history as H
+    tracker = H.Tracker(get_conn(), dataset_id)     # 데이터 버전 사슬(형식 1.2) — 실패해도 내려받기는 된다
+    man = builder.build_package(dataset_id, src, out, source=source, features=features, key=key,
+                                ed25519_key=ed_key, context=ctx, expected_rows=expected, history_fn=tracker)
+    tracker.commit(man)
     background.add_task(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
     from src.api import usage
     usage.record_server_event("download", dataset_id, user, x_usage_session, detail="package")
     return FileResponse(out, media_type="application/zip", filename=out.name)
+
+
+@router.get("/datasets/{dataset_id:path}/package/versions")
+def package_versions(dataset_id: str, user: Optional[User] = Depends(optional_user)):
+    """신뢰 패키지 데이터 버전 이력(최근 것부터). 버전마다 행·열 수와 직전 대비 변경 요약.
+
+    버전은 패키지를 내려받을 때 데이터 내용이 직전과 달라졌으면 생긴다(src/packaging/history.py).
+    `provisioned=false`면 이력 테이블이 아직 없다(마이그레이션 미적용).
+    """
+    from src.packaging import history as H
+    cur = get_conn().cursor()
+    ensure_visible(cur, dataset_id, user)
+    items = H.list_versions(get_conn(), dataset_id)
+    return {"dataset_id": dataset_id, "provisioned": items is not None, "items": items or []}
+
+
+@router.get("/datasets/{dataset_id:path}/package/compare")
+def package_compare(dataset_id: str, base: int = Query(..., ge=1, description="이전 데이터 버전"),
+                    target: int = Query(..., ge=1, description="비교할 데이터 버전"),
+                    user: Optional[User] = Depends(optional_user)):
+    """두 데이터 버전의 변경 사항 — 파일·행·열·점검·새 수집 실행·레퍼런스(값은 담지 않는다)."""
+    from src.packaging import diff as D, history as H
+    cur = get_conn().cursor()
+    ensure_visible(cur, dataset_id, user)
+    if base == target:
+        raise HTTPException(400, "서로 다른 두 버전을 골라 주세요")
+    try:
+        a, b = H.load_manifest(get_conn(), dataset_id, base), H.load_manifest(get_conn(), dataset_id, target)
+    except Exception as e:                        # noqa: BLE001
+        get_conn().rollback()
+        raise HTTPException(503, "버전 이력을 아직 사용할 수 없습니다") from e
+    if a is None or b is None:
+        raise HTTPException(404, f"해당 데이터 버전이 없습니다: {base if a is None else target}")
+    d = D.diff_manifests(a, b)
+    d["data_version_before"], d["data_version_after"] = base, target
+    d["column_stats"] = _column_stat_changes(a, b)
+    return d
+
+
+def _column_stat_changes(a: Dict[str, Any], b: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """두 manifest 사이 숫자 열 평균·범위와 빈 값 비율 변화(표 파일마다, 바뀐 열만)."""
+    out = []
+    af = (a.get("quality") or {}).get("files") or {}
+    bf = (b.get("quality") or {}).get("files") or {}
+    for path in sorted(set(af) & set(bf)):
+        ac = {c["name"]: c for c in af[path].get("columns") or []}
+        for c in bf[path].get("columns") or []:
+            o = ac.get(c["name"])
+            if not o:
+                continue
+            ch = {k: {"before": o.get(k), "after": c.get(k)} for k in ("mean", "min", "max", "empty_ratio")
+                  if k in c and o.get(k) != c.get(k)}
+            if ch:
+                out.append({"path": path, "column": c["name"], "changes": ch})
+    return out[:200]
 
 
 @router.get("/datasets/{dataset_id:path}/items.csv")

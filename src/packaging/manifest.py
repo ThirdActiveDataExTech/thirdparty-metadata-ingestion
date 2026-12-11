@@ -52,8 +52,10 @@ from src.common import config
 #: manifest 형식 버전. 구조가 바뀌면 올린다 — 검증기가 모르는 형식을 만나면
 #: 조용히 통과시키는 대신 분명히 거부할 수 있어야 한다.
 MANIFEST_VERSION = "1.1"
-#: 검증기가 받아들이는 형식. 1.0은 HMAC 서명·체크섬만 있다
-SUPPORTED_VERSIONS = ("1.0", "1.1")
+#: 검증기가 받아들이는 형식. 1.0은 HMAC 서명·체크섬만 있다. 1.2는 1.1 + `history` 절(데이터 버전 사슬)
+SUPPORTED_VERSIONS = ("1.0", "1.1", "1.2")
+#: history 절이 들어간 manifest의 형식(`history.py`)
+HISTORY_MANIFEST_VERSION = "1.2"
 
 MANIFEST_NAME = "manifest.json"
 SIGNATURE_NAME = "manifest.sig"
@@ -144,7 +146,7 @@ def build(dataset_id: str, files: List[Dict[str, Any]],
 
 
 #: 1.1에서 manifest에 담을 수 있는 추가 절
-EXTRA_SECTIONS = ("signer", "recovery", "lineage", "reference", "quality", "bundle")
+EXTRA_SECTIONS = ("signer", "recovery", "lineage", "reference", "quality", "bundle", "history")
 
 
 def validate(manifest: Dict[str, Any]) -> None:
