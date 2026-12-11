@@ -96,7 +96,10 @@ def collect_bundle(pipeline: str, out_path: Path, key: signing.Ed25519PrivateKey
                   "raw_count": len(raws), "row_count": len(rows), "agent_id": agent_id or ""}
         man = builder.build_package(spec["dataset_id"], src, Path(out_path),
                                     source={"collector": adapter.source},
-                                    key=None, ed25519_key=key, context={"bundle": bundle})
+                                    key=None, ed25519_key=key, context={"bundle": bundle},
+                                    # 내부 전송용(에이전트 → 플랫폼). 원천 URL에 우연히 token= 같은 쿼리가 있어도
+                                    # 수집이 멈추지 않게 한다 — 밖으로 나가는 패키지에서 막는다(sensitive.py)
+                                    check_sensitive=False)
     logger.info("번들 생성: %s (%d행, 원본 표본 %d)", out_path, len(rows), len(sample))
     return man
 

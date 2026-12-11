@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.common import config
 from src.packaging import manifest as M
-from src.packaging import quality, recovery, signing
+from src.packaging import quality, recovery, sensitive, signing
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,8 @@ def build_package(dataset_id: str, source_dir: Path, out_path: Path,
                   context: Optional[Dict[str, Any]] = None,
                   with_recovery: bool = True,
                   expected_rows: Optional[Dict[str, int]] = None,
-                  history_fn: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+                  history_fn: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None,
+                  check_sensitive: bool = True) -> Dict[str, Any]:
     """`source_dir`의 파일들을 서명된 zip 패키지로 묶는다. 반환: manifest.
 
     key: HMAC 공유키(없으면 환경변수 PACKAGE_SIGNING_KEY) / ed25519_key: Ed25519 비밀키(없으면
@@ -63,6 +64,8 @@ def build_package(dataset_id: str, source_dir: Path, out_path: Path,
     context: `lineage`·`reference` 절 / expected_rows: {상대경로: 기대 행 수} — 점검에 쓴다
     history_fn: manifest 초안을 받아 `history` 절을 돌려주는 함수(`history.py`). None을 돌려주면 1.1로
     만든다. 서명 전에 부른다 — history도 서명 범위 안에 있어야 한다
+    check_sensitive: 비밀값으로 보이는 항목이 있으면 `sensitive.SensitiveDataError`로 멈춘다. 끄는 것은
+    밖으로 나가지 않는 내부 전송용(수집 에이전트 번들)뿐이다
     """
     source_dir = Path(source_dir)
     if not source_dir.is_dir():
@@ -76,6 +79,9 @@ def build_package(dataset_id: str, source_dir: Path, out_path: Path,
             f"{M.SIGNING_KEY_ENV}(HMAC)를 설정하라. 키 만들기: package_dataset.py keygen")
 
     files = collect_files(source_dir)
+    # 비밀값이 섞였으면 만들지 않는다 — 서명까지 붙은 채 받는 쪽에 영원히 남는다(sensitive.py)
+    if check_sensitive:
+        sensitive.check(source_dir, M.DATA_DIR, {"source": source, "features": features, **(context or {})})
     extra: Dict[str, Any] = dict(context or {})
     extra["quality"] = quality.profile(source_dir, M.DATA_DIR, expected_rows)
 

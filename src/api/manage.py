@@ -633,8 +633,14 @@ def package(dataset_id: str, background: BackgroundTasks, user: Optional[User] =
     out = work / (safe + ".zip")
     from src.packaging import history as H
     tracker = H.Tracker(get_conn(), dataset_id)     # 데이터 버전 사슬(형식 1.2) — 실패해도 내려받기는 된다
-    man = builder.build_package(dataset_id, src, out, source=source, features=features, key=key,
-                                ed25519_key=ed_key, context=ctx, expected_rows=expected, history_fn=tracker)
+    from src.packaging import sensitive
+    try:
+        man = builder.build_package(dataset_id, src, out, source=source, features=features, key=key,
+                                    ed25519_key=ed_key, context=ctx, expected_rows=expected, history_fn=tracker)
+    except sensitive.SensitiveDataError as e:
+        __import__("shutil").rmtree(work, ignore_errors=True)
+        logger.error("패키지 거부(비밀값 의심) %s: %s", dataset_id, e)
+        raise HTTPException(422, str(e)) from e
     tracker.commit(man)
     background.add_task(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
     from src.api import usage
@@ -757,10 +763,16 @@ def bundle_package(background: BackgroundTasks, body: Dict[str, Any] = Body(...)
                         "path": f"data/{sub}/"})
     bundle_id = "bundle:" + hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()[:16]
     out = work / (bundle_id.replace(":", "_") + ".zip")
-    builder.build_package(bundle_id, src, out, source={"title": title, "kind": "bundle", "datasets": members},
-                          key=key, ed25519_key=ed_key,
-                          context={"reference": {"bundle_of": len(ids), "created_by": "포털 데이터 합치기"}},
-                          expected_rows=expected)
+    from src.packaging import sensitive
+    try:
+        builder.build_package(bundle_id, src, out, source={"title": title, "kind": "bundle", "datasets": members},
+                              key=key, ed25519_key=ed_key,
+                              context={"reference": {"bundle_of": len(ids), "created_by": "포털 데이터 합치기"}},
+                              expected_rows=expected)
+    except sensitive.SensitiveDataError as e:
+        __import__("shutil").rmtree(work, ignore_errors=True)
+        logger.error("묶음 패키지 거부(비밀값 의심) %s: %s", bundle_id, e)
+        raise HTTPException(422, str(e)) from e
     background.add_task(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
     from src.api import usage
     for ds in ids:

@@ -132,10 +132,17 @@ def cmd_build(args) -> int:
     source, features = _context(args.dataset_id)
     ctx, expected = lineage_context(args.dataset_id)
     out = Path(args.out or f"{args.dataset_id.replace(':', '_')}.zip")
-    man = builder.build_package(
-        args.dataset_id, Path(args.source_dir), out,
-        source=source, features=features, version=args.version,
-        context=ctx, with_recovery=not args.no_recovery, expected_rows=expected)
+    from src.packaging import sensitive
+    try:
+        man = builder.build_package(
+            args.dataset_id, Path(args.source_dir), out,
+            source=source, features=features, version=args.version,
+            context=ctx, with_recovery=not args.no_recovery, expected_rows=expected)
+    except sensitive.SensitiveDataError as e:
+        print(f"❌ {e}")
+        for f in e.findings:
+            print(f"   - {f['where']}: {f['kind']}")
+        return 2
     print(f"\n패키지: {out}")
     print(f"  버전   : {man['version']}")
     print(f"  파일   : {man['file_count']}개 · {man['total_bytes']:,}바이트")
