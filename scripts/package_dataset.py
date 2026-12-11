@@ -195,8 +195,10 @@ def cmd_verify(args) -> int:
         else:
             print(f"  출처 확인: ⚠️ 패키지에 든 공개키로만 확인 — 지문 {r.signer_fingerprint}를 공식 공개키와 대조하세요")
     print(f"  체크섬  : {'✅ 전부 일치' if r.files_ok else '❌ 불일치'}")
+    shown = r.history_link["note"] if r.history_link else None
     for p in r.problems:
-        print(f"    ⚠️ {p}")
+        if p != shown:                            # 이전 패키지 확인 결과는 위에서 이미 보였다
+            print(f"    ⚠️ {p}")
     if r.repairable:
         print(f"  복원    : {len(r.repairable)}개 파일 복원 가능 → repair 명령")
     if r.unrepairable:
