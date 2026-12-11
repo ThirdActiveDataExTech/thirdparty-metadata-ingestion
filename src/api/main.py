@@ -171,7 +171,7 @@ async def packaging_verify(file: UploadFile = File(..., description="받은 신�
     import tempfile
     from pathlib import Path
 
-    from src.packaging import signing, verify as V
+    from src.packaging import quality, signing, verify as V
 
     try:
         key = signing.private_key_from_env()
@@ -199,7 +199,8 @@ async def packaging_verify(file: UploadFile = File(..., description="받은 신�
         "manifest": {k: m.get(k) for k in ("dataset_id", "version", "created_at", "manifest_version",
                                            "file_count", "total_bytes")} if m else None,
         "source_title": (m.get("source") or {}).get("title"),
-        "quality": {"passed": q.get("passed"), "failed": q.get("failed")} if q else None,
+        "quality": {"passed": q.get("passed"), "failed": q.get("failed"),
+                    "tables": quality.column_summary(q)} if q else None,
         "collection_runs": len(((m.get("lineage") or {}).get("collection_runs")) or []),
     }
 

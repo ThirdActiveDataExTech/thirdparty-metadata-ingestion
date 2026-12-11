@@ -260,6 +260,29 @@ class TestManifest11:
         check = next(c for c in q["checks"] if c["name"] == "등록 건수와 행 수 일치")
         assert check["passed"] is True
 
+    def test_열마다_기술통계를_남긴다(self, signed):
+        cols = {c["name"]: c for c in signed["man"]["quality"]["files"]["data/items.csv"]["columns"]}
+        assert cols["id"]["type"] == "number" and (cols["id"]["min"], cols["id"]["max"]) == (1.0, 2.0)
+        assert cols["id"]["mean"] == round(5 / 3, 6) and cols["id"]["std"] == round(0.57735027, 6)
+        assert cols["title"]["type"] == "text" and cols["title"]["avg_length"] == 1.0 and cols["title"]["max_length"] == 1
+
+    def test_숫자가_아닌_값이_섞이면_문자_열로_본다(self, tmp_path):
+        (tmp_path / "t.csv").write_text("v,w\n1,1\n2,\n,3\nx,1e999\n", encoding="utf-8")
+        cols = {c["name"]: c for c in quality.profile(tmp_path, "data")["files"]["data/t.csv"]["columns"]}
+        assert cols["v"]["type"] == "text" and cols["v"]["empty_ratio"] == 0.25
+        assert cols["w"]["type"] == "text"                       # inf는 숫자로 보지 않는다
+        (tmp_path / "u.csv").write_text("n\n\"1,200\"\n-3.5\n", encoding="utf-8")
+        n = quality.profile(tmp_path, "data")["files"]["data/u.csv"]["columns"][0]
+        assert n["type"] == "number" and (n["min"], n["max"]) == (-3.5, 1200.0)
+
+    def test_검증_화면용_요약은_표_파일의_열_통계만(self, signed):
+        t = quality.column_summary(signed["man"]["quality"])
+        assert [x["file"] for x in t] == ["data/items.csv"] and t[0]["rows"] == 3
+        assert {c["name"] for c in t[0]["columns"]} == {"id", "title"} and not t[0]["columns_truncated"]
+        old = {"files": {"data/a.csv": {"format": "csv", "parse_ok": True, "rows": 1,
+                                        "columns": [{"name": "a", "empty_ratio": 0.0, "distinct": 1}]}}}
+        assert quality.column_summary(old)[0]["columns"] == [{"name": "a", "empty_ratio": 0.0, "distinct": 1}]
+
     def test_점검에는_값을_담지_않는다(self, signed):
         assert "가" not in json.dumps(signed["man"]["quality"], ensure_ascii=False)
 
@@ -387,6 +410,7 @@ class TestVerifyApi:
         finally:
             app.dependency_overrides.pop(auth.current_user, None)
         assert r["ok"] and r["signer_trusted"] and r["manifest"]["dataset_id"] == "urn:test:ds"
+        assert r["quality"]["tables"][0]["columns"][0]["type"] == "number"
 
     def test_다른_키로_만든_패키지는_출처_불일치(self, tmp_path, no_hmac, monkeypatch):
         priv, _ = signing.generate()
