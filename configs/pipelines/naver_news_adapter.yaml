@@ -27,6 +27,9 @@ target:
   # 없는 컬럼에 쓰려다 실패하거나 엉뚱한 컬럼에 들어가지 않는다
   columns: [article_url, title, description, naver_url]
   conflict_key: article_url
+  # 원천 경로가 깨지면 이번 회차를 적재하지 않는 컬럼(식별자·conflict_key는 늘 포함된다).
+  # 깨진 채 넣으면 ON CONFLICT DO UPDATE가 기존 제목을 NULL로 덮어쓴다
+  required: [title]
   # NOT NULL인데 어댑터가 못 채우는 것들. 스펙이 책임진다
   defaults:
     has_content: false

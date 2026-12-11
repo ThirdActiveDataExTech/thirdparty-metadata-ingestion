@@ -77,6 +77,8 @@ def main() -> int:
         else:
             print(f"  ✅ {step:<12} {info}  ({secs}초)")
     _print_drift(r.get("drift"))
+    if r.get("blocked"):
+        print(f"\n  ⛔ 적재 중단: {r['blocked']['reason']}")
     print(f"\n{'성공' if r['ok'] else '실패'} — 총 {r['seconds']}초")
     return 0 if r["ok"] else 1
 

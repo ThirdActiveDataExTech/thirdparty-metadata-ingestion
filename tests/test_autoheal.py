@@ -110,3 +110,85 @@ def test_러너가_수집_뒤_정규화_전에_고친다(monkeypatch):
     monkeypatch.setattr(steps, "normalize", lambda a, raws: seen.setdefault("rows", [a.normalize(r) for r in raws]))
     r = runner.run("x")
     assert r["remap"]["applied"] and seen["rows"][0]["published_at"] == "d"
+
+
+# ── 관문: 키·필수 컬럼 경로가 깨지면 적재하지 않는다 (2026-12-11) ─────────────
+
+TARGET = {"table": "t", "columns": ["id", "title", "published_at", "channel"], "conflict_key": "id",
+          "required": ["title"]}
+
+
+class TestGuard:
+    def test_식별자_충돌키_필수컬럼을_모은다(self):
+        crit = H.critical_paths(SPEC, TARGET)
+        assert crit["link"].startswith("식별자") and crit["snippet.title"] == "필수 컬럼 title"
+        assert "snippet.channelTitle" not in crit
+        crit = H.critical_paths(dict(SPEC, id_field=None), {"conflict_key": "channel"})
+        assert crit == {"link": "식별자(fields.id)", "snippet.channelTitle": "충돌 키 컬럼 channel"}
+
+    def test_대체_경로가_없는_식별자_깨짐은_멈춘다(self):
+        d = {"broken_mappings": ["link"], "suggestions": {"link": ["linkUrl"]}}
+        for mode in ("apply", "propose"):
+            a = RestJsonCollector(dict(SPEC, fields=dict(SPEC["fields"])))
+            g = H.guard(SPEC, TARGET, d, H.heal(a, mode, d))
+            assert g and g["paths"][0]["path"] == "link" and not g["paths"][0]["fixable"]
+            assert "대체 경로가 없음" in g["reason"]
+
+    def test_off도_멈춘다(self):
+        d = {"broken_mappings": ["snippet.title"], "suggestions": {}}
+        assert H.guard(SPEC, TARGET, d, None)["paths"][0]["role"] == "필수 컬럼 title"
+
+    def test_키가_아닌_컬럼만_깨지면_통과(self):
+        d = {"broken_mappings": ["snippet.channelTitle"], "suggestions": {}}
+        assert H.guard(SPEC, TARGET, d, None) is None
+        assert H.guard(SPEC, TARGET, {"broken_mappings": []}, None) is None
+        assert H.guard(SPEC, TARGET, None, None) is None
+
+    def test_apply로_고쳤으면_통과(self):
+        d = {"broken_mappings": ["link"], "suggestions": {"link": ["Link"]}}
+        a = RestJsonCollector(dict(SPEC, fields=dict(SPEC["fields"])))
+        assert H.guard(SPEC, TARGET, d, H.heal(a, "apply", d)) is None
+
+    def test_propose라서_적용하지_않았으면_멈추고_이유를_구분한다(self):
+        d = {"broken_mappings": ["link"], "suggestions": {"link": ["Link"]}}
+        a = RestJsonCollector(dict(SPEC, fields=dict(SPEC["fields"])))
+        g = H.guard(SPEC, TARGET, d, H.heal(a, "propose", d))
+        assert g["paths"][0]["fixable"] and "auto_remap: propose" in g["reason"]
+
+
+def _runner_with(monkeypatch, drift_result, auto_remap="propose", required=None):
+    from src.pipeline_engine import runner, steps
+    calls = []
+    adapter = RestJsonCollector(dict(SPEC, fields=dict(SPEC["fields"])))
+    target = {"table": "t", "columns": ["id", "title"], "conflict_key": "id"}
+    if required:
+        target["required"] = required
+    monkeypatch.setattr(runner, "load", lambda n: {"dataset_id": "urn:t", "source_spec": "x",
+                                                    "auto_remap": auto_remap, "target": target})
+    monkeypatch.setattr(runner, "adapter_from_file", lambda p: adapter)
+    monkeypatch.setattr(steps, "collect", lambda a, query=None, limit=None: [{"url": "u"}])
+    monkeypatch.setattr(runner, "_check_drift", lambda ds, raws, a, dry: drift_result)
+    monkeypatch.setattr(steps, "normalize", lambda *a, **k: calls.append("normalize") or [])
+    for name in ("store", "postprocess"):
+        monkeypatch.setattr(steps, name, lambda *a, _n=name, **k: calls.append(_n) or {})
+    return runner.run("x"), calls
+
+
+def test_러너는_관문에_걸리면_정규화_전에_멈춘다(monkeypatch):
+    r, calls = _runner_with(monkeypatch, {"broken_mappings": ["link"], "suggestions": {}})
+    assert r["ok"] is False and r["blocked"]["paths"][0]["path"] == "link"
+    assert calls == [] and list(r["steps"]) == ["collect"]
+
+
+def test_러너는_키가_아닌_깨짐이면_끝까지_돈다(monkeypatch):
+    r, calls = _runner_with(monkeypatch, {"broken_mappings": ["snippet.channelTitle"], "suggestions": {}})
+    assert r["ok"] is True and "blocked" not in r and calls == ["normalize", "store", "postprocess"]
+
+
+def test_required는_columns_안에_있어야_한다(tmp_path):
+    from src.pipeline_engine import runner
+    p = tmp_path / "x.yaml"
+    p.write_text(yaml.safe_dump({"source_spec": "s", "dataset_id": "d",
+                                 "target": {"table": "t", "columns": ["a"], "conflict_key": "a", "required": ["b"]}}))
+    with pytest.raises(runner.PipelineError):
+        runner.load(str(p))

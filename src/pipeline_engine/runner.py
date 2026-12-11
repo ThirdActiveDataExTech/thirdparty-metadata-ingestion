@@ -5,7 +5,7 @@
     configs/pipelines/<이름>.yaml
       source_spec:  configs/sources/<원천>.yaml   ← A1 어댑터 스펙
       dataset_id:   urn:…
-      target:       테이블·컬럼 매핑·충돌 키
+      target:       테이블·컬럼 매핑·충돌 키·필수 컬럼(required, 선택)
       steps:        [collect, normalize, store, postprocess]
 
 파이프라인을 **코드가 아니라 선언으로** 만든다. 기존 `src/pipelines/*.py` 5종은
@@ -69,6 +69,9 @@ def load(name_or_path: str) -> Dict[str, Any]:
     for key in ("table", "columns", "conflict_key"):
         if not target.get(key):
             raise PipelineError(f"{p}: target에 {key}가 없다")
+    req = target.get("required") or []
+    if not isinstance(req, list) or [c for c in req if c not in target["columns"]]:
+        raise PipelineError(f"{p}: target.required는 columns 안의 컬럼 목록이어야 한다: {req}")
     bad = [s for s in spec.get("steps", STEP_ORDER) if s not in STEP_ORDER]
     if bad:
         raise PipelineError(f"{p}: 알 수 없는 단계 {bad} (가능: {STEP_ORDER})")
@@ -100,6 +103,7 @@ def run(name_or_path: str, limit: Optional[int] = None,
                 result["steps"][step] = {"count": len(raws)}
                 if spec.get("drift", DRIFT_DEFAULT):
                     result["drift"] = _check_drift(dataset_id, raws, adapter, dry_run)
+                    original = dict(getattr(adapter, "spec", {}) or {})   # 고치기 전 스펙(관문 판정용)
                     # 원천 형식이 바뀌어 매핑이 깨졌으면 확실한 것만 고친다(C4 목표선, autoheal.py)
                     healed = autoheal.heal(adapter, spec.get("auto_remap", "propose"), result["drift"])
                     if healed:
@@ -107,6 +111,12 @@ def run(name_or_path: str, limit: Optional[int] = None,
                         logger.warning("[%s] 매핑 %s: %s", name_or_path,
                                        "자동 변경" if healed["applied"] else "변경 제안",
                                        healed["changes"] or healed["unresolved"])
+                    # 키·필수 컬럼 경로를 못 고쳤으면 적재 전에 멈춘다(autoheal.guard 머리말)
+                    blocked = autoheal.guard(original, target, result["drift"], healed)
+                    if blocked:
+                        result["blocked"] = blocked
+                        result["ok"] = False
+                        logger.error("[%s] %s", name_or_path, blocked["reason"])
             elif step == "normalize":
                 rows = steps.normalize(adapter, raws)
                 result["steps"][step] = {"count": len(rows)}
@@ -127,6 +137,8 @@ def run(name_or_path: str, limit: Optional[int] = None,
             break
         finally:
             result["steps"].setdefault(step, {})["seconds"] = round(time.time() - started, 2)
+        if result.get("blocked"):
+            break                                 # normalize·store·postprocess를 하지 않는다
 
     result["seconds"] = round(time.time() - t0, 2)
     return result
