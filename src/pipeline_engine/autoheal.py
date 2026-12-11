@@ -6,9 +6,12 @@
 
 ## 확실하다고 보는 것 (둘 중 하나)
 
-1. **잎 이름이 같다** — `snippet.publishedAt`이 `snippet.published_at`이나 `meta.publishedAt`으로 옮겨 감
-   (대소문자·밑줄 무시). 이름까지 같으면 같은 값을 다른 자리로 옮긴 것으로 본다
-2. **후보가 하나뿐이고 전체 경로 유사도 0.8 이상**
+1. **잎 이름이 같은 경로가 하나뿐이다** — `snippet.publishedAt`이 `snippet.published_at`이나
+   `meta.publishedAt`으로 옮겨 감(대소문자·밑줄 무시). 이름까지 같으면 같은 값을 다른 자리로 옮긴 것으로
+   본다. 지금 오는 경로 **전체**에서 찾되, 이미 다른 매핑이 읽는 경로는 세지 않는다(`info.title`이
+   `title`로 옮겨 갔고 `snippet.title`은 다른 컬럼이 읽는 중이면 `title` 하나뿐이다)
+2. **전체 경로 유사도 1위가 0.8 이상이고 2위보다 0.15 이상 높다**(후보가 하나면 0.8 이상).
+   예: `place_name` → `place.name`(0.95) vs `place.district`(0.61)
 
 둘 다 아니면 고치지 않는다 — 의미가 같은지는 사람이 봐야 한다(`drift.suggest` 머리말과 같은 원칙).
 고른 후보도 **이미 다른 매핑이 읽는 경로면 쓰지 않는다**(두 컬럼에 같은 값이 들어간다).
@@ -44,6 +47,8 @@ from src.pipeline_engine import drift
 
 MODES = ("off", "propose", "apply")
 STRONG_RATIO = 0.8
+#: 1위가 2위보다 이만큼 이상 닮아야 고른다 — 비슷한 후보 둘 중 하나를 찍지 않는다
+MARGIN = 0.15
 
 
 def _leaf(path: str) -> str:
@@ -62,10 +67,10 @@ def pick(broken: str, candidates: List[str]) -> Optional[str]:
         return same_leaf[0]
     if len(same_leaf) > 1:
         return None                                # 같은 이름이 여러 곳 — 고르지 않는다
-    if len(candidates) == 1:
-        r = difflib.SequenceMatcher(None, drift._key(broken), drift._key(candidates[0])).ratio()
-        if r >= STRONG_RATIO:
-            return candidates[0]
+    scored = sorted(((difflib.SequenceMatcher(None, drift._key(broken), drift._key(c)).ratio(), c)
+                     for c in candidates), reverse=True)
+    if scored and scored[0][0] >= STRONG_RATIO and (len(scored) == 1 or scored[0][0] - scored[1][0] >= MARGIN):
+        return scored[0][1]
     return None
 
 
@@ -75,12 +80,17 @@ def plan(source_spec: Dict[str, Any], drift_result: Dict[str, Any]) -> Dict[str,
     suggestions = drift_result.get("suggestions") or {}
     if not broken:
         return {"changes": [], "unresolved": [], "spec": None}
+    observed = drift_result.get("fields") or []          # 지금 오는 핵심 경로 전체(없으면 제안만 본다)
     fields: Dict[str, Any] = dict(source_spec.get("fields") or {})
     in_use = {drift.normalize_spec_path(v) for v in fields.values() if isinstance(v, str)}
+    idf0 = source_spec.get("id_field")
+    if isinstance(idf0, str):
+        in_use.add(drift.normalize_spec_path(idf0))
     changes, unresolved = [], []
     new_spec = copy.deepcopy(source_spec)
     for path in broken:
-        choice = pick(path, suggestions.get(path, []))
+        same_leaf = [c for c in observed if _leaf(c) == _leaf(path) and c not in in_use]
+        choice = same_leaf[0] if len(same_leaf) == 1 else pick(path, suggestions.get(path, []))
         if choice is None or choice in in_use:
             unresolved.append({"path": path, "candidates": suggestions.get(path, []),
                                "reason": "이미 다른 매핑이 읽는 경로" if choice else "확실한 후보 없음"})

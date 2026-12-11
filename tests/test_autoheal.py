@@ -37,6 +37,10 @@ class TestPick:
         assert H.pick("snippet.channelTitle", ["owner.name"]) is None
         assert H.pick("snippet.channelTitle", ["snippet.channelName", "snippet.channelTag"]) is None
 
+    def test_1위가_2위보다_충분히_닮으면_고른다(self):
+        assert H.pick("place_name", ["place.name", "place.district"]) == "place.name"      # 0.95 vs 0.44
+        assert H.pick("snippet.channelTitle", ["snippet.channelTag", "snippet.channelName"]) is None  # 0.84 vs 0.82
+
 
 class TestPlan:
     def test_필드가_다른_가지로_옮겨_가면_고친_스펙을_낸다(self):
@@ -60,6 +64,21 @@ class TestPlan:
         assert H.plan(SPEC, d)["unresolved"]
         d = {"broken_mappings": ["snippet.publishedAt"], "suggestions": {"snippet.publishedAt": ["snippet.title"]}}
         assert H.plan(SPEC, d)["spec"] is None
+
+    def test_같은_이름은_지금_오는_경로_전체에서_다른_매핑이_읽는_것을_빼고_센다(self):
+        spec = {"id_field": "link", "fields": {"id": "link", "title": "info.title", "channel": "snippet.title"}}
+        d = {"broken_mappings": ["info.title"], "suggestions": {"info.title": ["snippet.title", "title"]},
+             "fields": ["link", "snippet.title", "title"]}
+        p = H.plan(spec, d)
+        assert p["changes"] == [{"field": "title", "from": "info.title", "to": "title"}]
+        # fields가 없으면(예전 결과 모양) 제안만 본다 — 같은 이름이 둘이라 고르지 않는다
+        p = H.plan(spec, {k: v for k, v in d.items() if k != "fields"})
+        assert p["spec"] is None
+
+    def test_제안_상위에_없어도_같은_이름이_하나면_고른다(self):
+        d = {"broken_mappings": ["snippet.publishedAt"], "suggestions": {},
+             "fields": ["link", "snippet.title", "snippet.channelTitle", "data.meta.published_at"]}
+        assert H.plan(SPEC, d)["spec"]["fields"]["published_at"] == "data.meta.published_at"
 
     def test_목록_경로는_스펙_표기로_바꾼다(self):
         assert H.to_dig("items[].snippet.title") == "items.0.snippet.title"

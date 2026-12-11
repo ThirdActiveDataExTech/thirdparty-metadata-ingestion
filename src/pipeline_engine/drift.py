@@ -320,7 +320,9 @@ def check(dataset_id: str, raws: Sequence[Dict[str, Any]],
 
     fields = core_fields(observed, ratio, previous=prev_fields)
     fp = fingerprint(fields)
-    result.update({"fingerprint": fp, "field_count": len(fields)})
+    # fields: 지금 오는 핵심 경로 전체 — autoheal이 "같은 이름이 하나뿐인가"를 제안 상위 몇 개가
+    # 아니라 전체에서 본다
+    result.update({"fingerprint": fp, "field_count": len(fields), "fields": list(fields)})
 
     # 상태 점검 — 지문 변화와 **무관하게** 매번 본다.
     # 깨진 매핑은 사건이 아니라 상태다. 고칠 때까지 계속 참이어야 한다.

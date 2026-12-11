@@ -326,3 +326,9 @@ class TestNotProvisioned:
 
         with pytest.raises(RuntimeError):
             drift.check("ds", _records(10), _SPEC, conn=_Broken())
+
+
+def test_check는_지금_오는_핵심_경로_전체를_돌려준다():
+    """autoheal이 같은 이름 후보를 제안 상위 몇 개가 아니라 전체에서 찾게 한다 (2026-12-11)."""
+    r = drift.check("ds", _records(10), _SPEC, conn=_FakeConn())
+    assert r["fields"] and r["field_count"] == len(r["fields"])
